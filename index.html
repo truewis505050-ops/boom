@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<title>能量模擬器｜多場景控制台</title>
+<style>
+html,body{margin:0;padding:0;background:#070b14;color:#9ff;font-family:Segoe UI,system-ui;overflow:hidden}
+canvas{display:block}
+#panel{
+ position:fixed;right:14px;top:14px;width:270px;
+ background:rgba(8,12,24,.88);backdrop-filter:blur(8px);
+ border:1px solid #1a2450;border-radius:14px;padding:14px;
+ box-shadow:0 20px 40px rgba(0,0,0,.55)
+}
+#panel h3{margin:0 0 8px 0;font-size:16px;color:#7df}
+.ctrl{margin:10px 0}
+.ctrl label{font-size:12px;opacity:.9}
+.ctrl input[type=range], .ctrl select{width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.btn{
+ background:#0e1a3a;border:1px solid #23306b;color:#9ff;
+ padding:6px 10px;border-radius:8px;cursor:pointer;font-size:12px
+}
+.btn.active{background:#17307a}
+#hud{
+ position:fixed;left:14px;top:14px;
+ background:rgba(8,12,24,.7);border:1px solid #1a2450;
+ border-radius:12px;padding:10px;font-size:12px
+}
+small{opacity:.8}
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div>⚡ 能量：<b id="hudEnergy">150</b></div>
+  <div>🌍 場景：<b id="hudScene">都市</b></div>
+  <small>點擊 / Space 引爆｜⬆⬇ 調能量</small>
+</div>
+
+<div id="panel">
+  <h3>模擬控制台</h3>
+
+  <div class="ctrl">
+    <label>場景</label>
+    <select id="scene">
+      <option value="city">🏙️ 都市</option>
+      <option value="desert">🏜️ 沙漠</option>
+      <option value="moon">🌕 月面</option>
+    </select>
+  </div>
+
+  <div class="ctrl">
+    <label>能量</label>
+    <input id="energy" type="range" min="50" max="400" value="150">
+  </div>
+
+  <div class="ctrl">
+    <label>衝擊半徑</label>
+    <input id="radius" type="range" min="80" max="500" value="220">
+  </div>
+
+  <div class="row">
+    <button id="btnCrack" class="btn active">龜裂</button>
+    <button id="btnWave" class="btn active">地震波</button>
+    <button id="btnSlow" class="btn">慢動作</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const $ = id => document.getElementById(id);
+function resize(){canvas.width=innerWidth;canvas.height=innerHeight}
+resize(); addEventListener('resize',resize);
+
+// ===== 狀態 =====
+let blasts=[], cracks=[], waves=[], particles=[];
+let slowMo=false, showCrack=true, showWave=true;
+let scene='city';
+
+// ===== UI =====
+const uiEnergy=$('energy'), uiRadius=$('radius'), uiScene=$('scene');
+const hudEnergy=$('hudEnergy'), hudScene=$('hudScene');
+
+$('btnSlow').onclick=()=>toggle('btnSlow',v=>slowMo=v);
+$('btnCrack').onclick=()=>toggle('btnCrack',v=>showCrack=v);
+$('btnWave').onclick=()=>toggle('btnWave',v=>showWave=v);
+uiScene.onchange=()=>scene=uiScene.value;
+
+function toggle(id,cb){
+ const b=$(id); b.classList.toggle('active');
+ cb(b.classList.contains('active'));
+}
+
+// ===== 事件 =====
+canvas.onclick=e=>trigger(e.clientX,e.clientY);
+addEventListener('keydown',e=>{
+ if(e.code==='Space') trigger(canvas.width/2,canvas.height/2);
+ if(e.key==='ArrowUp') uiEnergy.value=+uiEnergy.value+10;
+ if(e.key==='ArrowDown') uiEnergy.value=Math.max(50,uiEnergy.value-10);
+});
+
+// ===== 地表繪製 =====
+function drawGround(){
+ if(scene==='city'){
+  ctx.fillStyle='#050812';
+  for(let x=0;x<canvas.width;x+=44){
+    const h=90+Math.random()*240;
+    ctx.fillRect(x,canvas.height-h,32,h);
+  }
+ }
+ if(scene==='desert'){
+  for(let y=canvas.height-200;y<canvas.height;y+=6){
+    ctx.strokeStyle=`rgba(180,140,60,0.15)`;
+    ctx.beginPath();
+    ctx.moveTo(0,y+Math.sin(y*0.05)*10);
+    ctx.lineTo(canvas.width,y);
+    ctx.stroke();
+  }
+ }
+ if(scene==='moon'){
+  ctx.fillStyle='#1a1a1a';
+  for(let i=0;i<18;i++){
+    const r=20+Math.random()*50;
+    const x=Math.random()*canvas.width;
+    const y=canvas.height-120-Math.random()*120;
+    ctx.beginPath();
+    ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fill();
+  }
+ }
+}
+
+// ===== 觸發 =====
+function trigger(x,y){
+ const E=+uiEnergy.value, R=+uiRadius.value;
+ blasts.push({x,y,r:0,R,alpha:1});
+ if(showWave) waves.push({x,y,r:0,alpha:1});
+ if(showCrack) cracks.push(makeCracks(x,y,E));
+ for(let i=0;i<E;i++){
+  particles.push({
+    x,y,
+    vx:(Math.random()-.5)*E*0.04,
+    vy:(Math.random()-.5)*E*0.04,
+    life:80+Math.random()*60
+  });
+ }
+}
+
+// ===== 龜裂 =====
+function makeCracks(x,y,E){
+ const lines=[], count=scene==='moon'?10:6;
+ for(let i=0;i<count;i++){
+  let a=Math.random()*Math.PI*2;
+  let cx=x,cy=y;
+  const seg=[];
+  for(let s=0;s<6;s++){
+    a+=(Math.random()-.5)*0.6;
+    const l=(scene==='moon'?60:40)+Math.random()*E*0.4;
+    const nx=cx+Math.cos(a)*l;
+    const ny=cy+Math.sin(a)*l;
+    seg.push({x1:cx,y1:cy,x2:nx,y2:ny});
+    cx=nx;cy=ny;
+  }
+  lines.push(seg);
+ }
+ return {lines,alpha:1};
+}
+
+// ===== 主迴圈 =====
+function loop(){
+ const dt=slowMo?0.5:1;
+ ctx.fillStyle='rgba(5,8,18,.3)';
+ ctx.fillRect(0,0,canvas.width,canvas.height);
+
+ drawGround();
+
+ // 能量圈
+ blasts.forEach((b,i)=>{
+  b.r+= (scene==='moon'?3:5)*dt;
+  b.alpha-=0.01*dt;
+  const g=ctx.createRadialGradient(b.x,b.y,0,b.x,b.y,b.r);
+  if(scene==='desert'){
+    g.addColorStop(0,`rgba(255,220,140,${b.alpha})`);
+    g.addColorStop(1,'rgba(255,120,0,0)');
+  }else if(scene==='moon'){
+    g.addColorStop(0,`rgba(220,220,220,${b.alpha})`);
+    g.addColorStop(1,'rgba(120,120,120,0)');
+  }else{
+    g.addColorStop(0,`rgba(200,240,255,${b.alpha})`);
+    g.addColorStop(1,'rgba(0,120,255,0)');
+  }
+  ctx.fillStyle=g;
+  ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill();
+  if(b.r>b.R||b.alpha<=0) blasts.splice(i,1);
+ });
+
+ // 地震波
+ if(showWave){
+  waves.forEach((w,i)=>{
+    w.r+= (scene==='moon'?4:8)*dt;
+    w.alpha-=0.015*dt;
+    ctx.strokeStyle=`rgba(120,220,255,${w.alpha})`;
+    ctx.beginPath(); ctx.arc(w.x,w.y,w.r,0,Math.PI*2); ctx.stroke();
+    if(w.alpha<=0) waves.splice(i,1);
+  });
+ }
+
+ // 龜裂
+ if(showCrack){
+  cracks.forEach((c,i)=>{
+    c.alpha-=0.006*dt;
+    ctx.strokeStyle=`rgba(200,200,200,${c.alpha})`;
+    c.lines.forEach(seg=>{
+      ctx.beginPath();
+      seg.forEach(l=>{ctx.moveTo(l.x1,l.y1);ctx.lineTo(l.x2,l.y2)});
+      ctx.stroke();
+    });
+    if(c.alpha<=0) cracks.splice(i,1);
+  });
+ }
+
+ // 粒子
+ particles.forEach((p,i)=>{
+  p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=1*dt;
+  ctx.fillStyle=`rgba(255,255,255,${p.life/120})`;
+  ctx.fillRect(p.x,p.y,2,2);
+  if(p.life<=0) particles.splice(i,1);
+ });
+
+ hudEnergy.textContent=uiEnergy.value;
+ hudScene.textContent=uiScene.options[uiScene.selectedIndex].text;
+ requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
